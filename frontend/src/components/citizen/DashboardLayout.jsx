@@ -15,8 +15,8 @@ export default function DashboardLayout({ title, subtitle, children }) {
   const { user, logout } = useAuth();
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
-      <div className="mx-auto flex max-w-7xl gap-6 px-4 py-6 sm:px-6 lg:px-8">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-800">
+      <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-1 gap-6 px-4 py-6 sm:px-6 lg:px-8">
         <aside className="hidden w-72 shrink-0 rounded-3xl border border-slate-200 bg-white p-5 shadow-sm lg:block">
           <div className="mb-8 flex items-center gap-3">
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-sm">
@@ -70,7 +70,7 @@ export default function DashboardLayout({ title, subtitle, children }) {
           </button>
         </aside>
 
-        <main className="flex-1">
+        <main className="flex min-w-0 flex-1 flex-col">
           <nav className="mb-4 flex gap-2 overflow-x-auto pb-1 lg:hidden" aria-label="Citizen navigation">
             {navItems.map(({ label, to, icon: Icon }) => (
               <NavLink
@@ -111,7 +111,7 @@ export default function DashboardLayout({ title, subtitle, children }) {
             </div>
           </header>
 
-          <div className="mt-6 pb-10">{children}</div>
+          <div className="mt-6 flex-1 pb-10">{children}</div>
         </main>
       </div>
 

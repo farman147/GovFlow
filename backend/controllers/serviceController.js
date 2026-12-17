@@ -8,6 +8,8 @@ import Appointment from '../models/Appointment.js';
 import { ApiError } from '../utils/apiError.js';
 import { isValidObjectId } from '../utils/isValidObjectId.js';
 import { queueDate } from '../utils/generateToken.js';
+import { getWorkDate } from '../utils/attendanceDate.js';
+import { getOnDutyCounterStaff } from '../services/availabilityService.js';
 
 const ok = (res, message, data, status = 200) => res.status(status).json({ success: true, message, data });
 
@@ -20,7 +22,8 @@ const formatHourLabel = (hourValue) => {
   return `${displayed}:00 ${suffix}`;
 };
 
-const getQueueStatusLabel = (waitingCount, freeCounters) => {
+const getQueueStatusLabel = (waitingCount, operationalCounters) => {
+  if (operationalCounters === 0) return 'Unavailable';
   if (waitingCount === 0) return 'Low';
   if (waitingCount <= 3) return 'Moderate';
   if (waitingCount <= 7) return 'Busy';
@@ -98,7 +101,34 @@ export const list = async (req, res, next) => {
     if (req.user?.role === 'admin' && req.query.includeInactive === 'true') {
       servicesQuery = servicesQuery.populate('assignedStaff', 'name email role department');
     }
-    ok(res, 'Services retrieved', { services: await servicesQuery });
+    const services = await servicesQuery;
+    const serviceIds = services
+      .map(({ _id }) => normalizeReferenceId(_id))
+      .filter(isValidObjectId);
+    const counters = await Counter.find({ services: mongoose.trusted({ $in: serviceIds }), isActive: true })
+      .populate('services', 'name code department')
+      .populate('assignedStaff', 'name email role department');
+    const today = await getOnDutyCounterStaff(counters, getWorkDate());
+    const availability = new Map();
+    today.forEach(({ counter, staff }) => {
+      if (!staff.length || counter.status === 'offline') return;
+      (counter.services || []).forEach((service) => {
+        const id = String(service._id || service);
+        availability.set(id, (availability.get(id) || 0) + 1);
+      });
+    });
+    ok(res, 'Services retrieved', {
+      services: services.map((service) => {
+        const staffedCounters = availability.get(String(service._id)) || 0;
+        return {
+          ...service.toObject(),
+          availability: {
+            status: staffedCounters ? 'available' : 'unavailable',
+            staffedCounters,
+          },
+        };
+      }),
+    });
   } catch (e) {
     next(e);
   }
@@ -164,13 +194,20 @@ export const getAssistantDetails = async (req, res, next) => {
     const activeTokens = queueRecords.filter((token) => ['called', 'in_service'].includes(token.status));
     const currentServingToken = activeTokens.at(-1) || null;
 
-    const availableCounterCount = counters.filter((counter) => counter.status === 'available').length;
-    const busyCounterCount = counters.filter((counter) => counter.status === 'busy').length;
-    const offlineCounterCount = counters.filter((counter) => counter.status === 'offline').length;
-    const operatingCounterCount = Math.max(availableCounterCount + busyCounterCount, 1);
-
+    const onDutyCounters = await getOnDutyCounterStaff(counters, getWorkDate());
+    const onDutyByCounter = new Map(onDutyCounters.map(({ counter, staff }) => [String(counter._id), staff]));
+    const availableCounterCount = counters.filter((counter) =>
+      counter.status === 'available' && (onDutyByCounter.get(String(counter._id)) || []).length > 0
+    ).length;
+    const busyCounterCount = counters.filter((counter) =>
+      counter.status === 'busy' && (onDutyByCounter.get(String(counter._id)) || []).length > 0
+    ).length;
+    const offlineCounterCount = counters.length - availableCounterCount - busyCounterCount;
+    const staffedCounterCount = availableCounterCount + busyCounterCount;
     const serviceDuration = Number(service.averageServiceDuration || service.averageServiceTime || service.estimatedProcessingTime || 15);
-    const estimatedWaitMinutes = Math.max(0, Math.ceil((waitingTokens.length * serviceDuration) / operatingCounterCount));
+    const estimatedWaitMinutes = staffedCounterCount
+      ? Math.max(0, Math.ceil((waitingTokens.length * serviceDuration) / staffedCounterCount))
+      : null;
 
     const missingFields = [];
     if (!service.description || !String(service.description).trim()) missingFields.push('description');
@@ -179,10 +216,12 @@ export const getAssistantDetails = async (req, res, next) => {
     if (!service.fee) missingFields.push('fee');
     if (!service.operatingHours) missingFields.push('operatingHours');
 
-    const queueStatus = getQueueStatusLabel(waitingTokens.length, availableCounterCount);
+    const queueStatus = getQueueStatusLabel(waitingTokens.length, staffedCounterCount);
 
     let recommendationText = '';
-    if (waitingTokens.length === 0) {
+    if (staffedCounterCount === 0) {
+      recommendationText = 'No staff are currently checked in for this service. Please check availability again before visiting.';
+    } else if (waitingTokens.length === 0) {
       recommendationText = `Current queue is clear with ${availableCounterCount} counter(s) available. Now is an optimal time to visit.`;
     } else if (forecast.lowDemandHour) {
       recommendationText = `Current queue is ${queueStatus.toLowerCase()} (${waitingTokens.length} waiting). Based on the TFT 24-hour forecast, demand is predicted to be lower around ${forecast.lowDemandHour}.`;
@@ -223,13 +262,13 @@ export const getAssistantDetails = async (req, res, next) => {
         counterNumber: counter.counterNumber,
         name: counter.name,
         department: counter.department,
-        status: counter.status,
+        status: (onDutyByCounter.get(String(counter._id)) || []).length > 0 ? counter.status : 'offline',
         currentToken: counter.currentToken ? {
           _id: counter.currentToken._id,
           tokenNumber: counter.currentToken.tokenNumber,
           status: counter.currentToken.status
         } : null,
-        assignedStaff: (counter.assignedStaff || []).map((staff) => ({
+        assignedStaff: (onDutyByCounter.get(String(counter._id)) || []).map((staff) => ({
           _id: staff._id,
           name: staff.name,
           email: staff.email,
@@ -248,7 +287,7 @@ export const getAssistantDetails = async (req, res, next) => {
       ai: {
         forecast,
         recommendedVisitPeriod: recommendationText,
-        summary: `${service.name}\nCurrent status: ${queueStatus} queue (${waitingTokens.length} waiting, ${availableCounterCount} free counter(s)).\nAI forecast: ${forecast.summary}`
+        summary: `${service.name}\nCurrent status: ${queueStatus} queue (${waitingTokens.length} waiting, ${staffedCounterCount} staffed counter(s)).\nAI forecast: ${forecast.summary}`
       }
     });
   } catch (e) {

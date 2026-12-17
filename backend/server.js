@@ -17,6 +17,8 @@ import adminRoutes from './routes/adminRoutes.js';
 import staffRoutes from './routes/staffRoutes.js';
 import predictionRoutes from './routes/predictionRoutes.js';
 import assistantRoutes from './routes/assistantRoutes.js';
+import notificationRoutes from './routes/notificationRoutes.js';
+import { processOverdueReplacementRequests } from './services/replacementExpiryService.js';
 
 const app = express();
 const server = http.createServer(app);
@@ -31,7 +33,7 @@ const isOriginAllowed = (origin) => {
     return true;
   }
   const configuredOrigins = (process.env.CLIENT_URL || 'http://localhost:3000,http://localhost:3003,http://localhost:3004,http://localhost:5173').split(',').map((x) => x.trim()).filter(Boolean);
-  return configuredOrigins.includes(origin) || true;
+  return configuredOrigins.includes(origin);
 };
 
 const corsOptions = {
@@ -39,7 +41,7 @@ const corsOptions = {
     if (isOriginAllowed(origin)) {
       callback(null, true);
     } else {
-      callback(null, true);
+      callback(null, false);
     }
   },
   credentials: true,
@@ -73,6 +75,7 @@ app.use('/api/staff', staffRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/predictions', predictionRoutes);
 app.use('/api/assistant', assistantRoutes);
+app.use('/api/notifications', notificationRoutes);
 
 app.use(notFound);
 app.use(errorHandler);
@@ -81,6 +84,10 @@ const start = async () => {
   try {
     if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET is required');
     await connectDatabase();
+    const processExpired = () => processOverdueReplacementRequests().catch((error) => console.error('Replacement expiry processing failed:', error.message));
+    await processExpired();
+    const expiryTimer = setInterval(processExpired, 5000);
+    expiryTimer.unref();
     const port = process.env.PORT || 5000;
     server.listen(port, '0.0.0.0', () => console.log(`GovFlow listening on port ${port}`));
   } catch (error) {

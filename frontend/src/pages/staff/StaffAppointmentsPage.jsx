@@ -18,6 +18,7 @@ const statusStyles = {
 
 export default function StaffAppointmentsPage() {
   const [appointments, setAppointments] = useState([]);
+  const [workDate, setWorkDate] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -36,6 +37,7 @@ export default function StaffAppointmentsPage() {
       setError('');
       const response = await getStaffAppointments();
       setAppointments(response.data?.data?.appointments || []);
+      setWorkDate(response.data?.data?.workDate || new Date().toISOString().slice(0, 10));
     } catch (loadError) {
       setError(getApiErrorMessage(loadError, 'Unable to load appointments.'));
     } finally {
@@ -45,6 +47,8 @@ export default function StaffAppointmentsPage() {
 
   useEffect(() => {
     loadAppointments();
+    const timer = window.setInterval(loadAppointments, 15000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const statusCounts = useMemo(() => {
@@ -157,6 +161,8 @@ export default function StaffAppointmentsPage() {
           </div>
         ) : null}
 
+        <p className="rounded-xl bg-blue-50 px-4 py-3 text-sm text-blue-800">Appointments are assigned by service roster. Check-in and completion actions are available only on the scheduled workday; a checked-in appointment must reach “In service” in the queue before it can be completed.</p>
+
         {/* Status Pill Tabs & Search */}
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2">
@@ -209,6 +215,8 @@ export default function StaffAppointmentsPage() {
         ) : (
           <div className="grid gap-4">
             {filteredAppointments.map((appointment) => {
+              const appointmentDay = appointment.appointmentDateKey || new Date(appointment.appointmentDate).toISOString().slice(0, 10);
+              const isToday = appointmentDay === workDate;
               const displayName = appointment.applicantName || appointment.citizen?.name || 'Citizen';
               const displayEmail = appointment.citizen?.email || 'No email recorded';
               const displayPhone = appointment.phone || appointment.citizen?.phone || 'No phone recorded';
@@ -250,7 +258,7 @@ export default function StaffAppointmentsPage() {
                         {appointment.status.replace('_', ' ')}
                       </span>
 
-                      {appointment.status === 'scheduled' && (
+                      {appointment.status === 'scheduled' && isToday && (
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -275,7 +283,9 @@ export default function StaffAppointmentsPage() {
                         </div>
                       )}
 
-                      {['checked_in', 'scheduled'].includes(appointment.status) && (
+                      {appointment.status === 'scheduled' && !isToday ? <span className="text-xs text-slate-500">Check-in opens on {appointmentDay}</span> : null}
+
+                      {appointment.status === 'checked_in' && appointment.token?.status === 'in_service' && isToday && (
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
@@ -288,13 +298,15 @@ export default function StaffAppointmentsPage() {
                           </button>
                         </div>
                       )}
+
+                      {appointment.status === 'checked_in' && appointment.token?.status !== 'in_service' ? <span className="text-xs text-slate-500">Token must be in service before completion.</span> : null}
                     </div>
                   </div>
 
                   <div className="mt-4 grid gap-3 text-xs text-slate-600 sm:grid-cols-2 md:grid-cols-4">
                     <div className="flex items-center gap-2 rounded-xl bg-slate-50 p-3">
                       <CalendarDays size={15} className="text-slate-500" />
-                      <span>{new Date(appointment.appointmentDate).toLocaleDateString()}</span>
+                      <span>{appointmentDay}</span>
                     </div>
 
                     <div className="flex items-center gap-2 rounded-xl bg-slate-50 p-3">

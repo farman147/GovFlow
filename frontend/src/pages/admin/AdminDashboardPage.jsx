@@ -14,6 +14,7 @@ import { getApiErrorMessage } from '../../api/axios';
 import { getPredictions } from '../../api/predictionService';
 import { useAuth } from '../../context/AuthContext';
 import AdminWorkspace from './AdminWorkspace';
+import NotificationBell from '../../components/shared/NotificationBell';
 
 const formatMinutes = (value) => {
   if (value === undefined || value === null || Number.isNaN(value)) {
@@ -242,8 +243,8 @@ export default function AdminDashboardPage({ initialSection = 'overview' }) {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-800">
-      <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+    <div className="flex min-h-screen flex-col bg-slate-50 text-slate-800">
+      <div className="mx-auto flex min-h-screen w-full max-w-7xl flex-1 flex-col px-4 py-6 sm:px-6 lg:px-8">
 
         {/* HEADER */}
         <header className="mb-6 rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -271,6 +272,7 @@ export default function AdminDashboardPage({ initialSection = 'overview' }) {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
+              <NotificationBell />
 
               <div className="rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
                 <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">
@@ -294,7 +296,7 @@ export default function AdminDashboardPage({ initialSection = 'overview' }) {
           </div>
         </header>
 
-        <nav className="mb-6 grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm md:grid-cols-6" aria-label="Admin sections">
+        <nav className="mb-6 grid grid-cols-2 gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm md:grid-cols-7" aria-label="Admin sections">
           <button type="button" onClick={() => setActiveSection('overview')} className="flex items-center gap-3 rounded-xl bg-slate-900 px-3 py-3 text-left text-white"><Activity size={18}/><span className="text-sm font-semibold">Overview</span></button>
           {[
             ['services', 'Services', 'Browse and edit the service catalog'],
@@ -302,11 +304,13 @@ export default function AdminDashboardPage({ initialSection = 'overview' }) {
             ['queue', 'Queue monitor', 'Call and monitor waiting tokens'],
             ['staff', 'Staff & access', 'Manage staff and administrator accounts'],
             ['appointments', 'Appointments', 'Review citizen bookings'],
+            ['attendance', 'Attendance', 'Review attendance and manage absence coverage'],
           ].map(([section, label, description]) => (
             <button key={section} type="button" title={description} onClick={() => setActiveSection(section)} className="flex items-center gap-3 rounded-xl px-3 py-3 text-left text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"><span className="text-sm font-semibold">{label}</span></button>
           ))}
         </nav>
 
+        <div className="flex-1">
         {/* LOADING */}
         {loading ? (
           <div className="rounded-3xl border border-slate-200 bg-white p-8 text-center shadow-sm">
@@ -928,6 +932,7 @@ export default function AdminDashboardPage({ initialSection = 'overview' }) {
             </div>
           </>
         )}
+        </div>
       </div>
     </div>
   );

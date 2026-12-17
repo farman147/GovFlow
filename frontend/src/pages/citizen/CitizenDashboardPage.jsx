@@ -108,6 +108,12 @@ export default function CitizenDashboardPage() {
 
   useEffect(() => {
     loadDashboard();
+
+    const refreshInterval = window.setInterval(() => {
+      loadDashboard();
+    }, 20000);
+
+    return () => window.clearInterval(refreshInterval);
   }, []);
 
   const activeToken =

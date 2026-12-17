@@ -15,6 +15,9 @@ import ErrorState from '../../components/citizen/ErrorState';
 import LoadingState from '../../components/citizen/LoadingState';
 import StatusBadge from '../../components/citizen/StatusBadge';
 import { useAuth } from '../../context/AuthContext';
+import AttendancePanel from '../../components/staff/AttendancePanel';
+import ReplacementRequests from '../../components/staff/ReplacementRequests';
+import StaffAppointmentSummary from '../../components/staff/StaffAppointmentSummary';
 
 const actionMap = {
   call: callToken,
@@ -45,11 +48,7 @@ export default function StaffDashboardPage() {
         counter.assignedStaff.some((staff) => String(staff._id || staff) === String(staffId))
       );
       if (direct.length > 0) return direct;
-      if (user?.department) {
-        const byDept = counters.filter((counter) => counter.department === user.department);
-        if (byDept.length > 0) return byDept;
-      }
-      return counters;
+      return [];
     },
     [counters, staffId, user?.department]
   );
@@ -84,13 +83,7 @@ export default function StaffDashboardPage() {
           counter.assignedStaff.some((staff) => String(staff._id || staff) === String(staffId))
       );
 
-      if (!nextAssigned.length && user?.department) {
-        nextAssigned = counterList.filter((counter) => counter.department === user.department);
-      }
 
-      if (!nextAssigned.length) {
-        nextAssigned = counterList;
-      }
 
       if (!nextAssigned.length) {
         setSelectedCounterId('');
@@ -158,6 +151,16 @@ export default function StaffDashboardPage() {
     if (!user) return;
     loadAssignedCounters();
   }, [user]);
+
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await getStaffAppointments();
+        setAppointments(response.data?.data?.appointments || []);
+      } catch { /* Keep the last successful appointment list visible. */ }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (!selectedCounterId || !selectedServiceId) return;
@@ -274,10 +277,15 @@ export default function StaffDashboardPage() {
   if (!assignedCounters.length) {
     return (
       <StaffDashboardLayout title="Staff dashboard" subtitle="No counters assigned to your account.">
-        <EmptyState
-          title="No assigned counter"
-          message="Your staff account is not currently assigned to any counter in the govflow backend."
-        />
+        <div className="space-y-6">
+          <AttendancePanel />
+          <ReplacementRequests />
+          <StaffAppointmentSummary appointments={appointments} />
+          <EmptyState
+            title="No assigned counter"
+            message="Your staff account is not currently assigned to any counter in the govflow backend."
+          />
+        </div>
       </StaffDashboardLayout>
     );
   }
@@ -295,6 +303,9 @@ export default function StaffDashboardPage() {
   return (
     <StaffDashboardLayout title="Staff dashboard" subtitle="Manage the assigned counter queue and service requests in real time." onRefresh={loadAssignedCounters} refreshing={refreshing}>
       <div className="space-y-6">
+      <AttendancePanel />
+      <ReplacementRequests />
+        <StaffAppointmentSummary appointments={appointments} />
         {actionMessage ? (
           <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
             {actionMessage}
@@ -474,3 +485,4 @@ export default function StaffDashboardPage() {
     </StaffDashboardLayout>
   );
 }
+

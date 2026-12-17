@@ -16,6 +16,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { getApiErrorMessage } from '../../api/axios';
+import api from '../../api/axios';
 import {
   getServiceAssistantDetails,
   getServices,
@@ -33,6 +34,9 @@ export default function ServicesPage() {
   const navigate = useNavigate();
 
   const [services, setServices] = useState([]);
+  const [staffAvailability, setStaffAvailability] = useState({});
+  const [availabilityLoading, setAvailabilityLoading] = useState({});
+  const [availabilityClock, setAvailabilityClock] = useState(Date.now());
   const [search, setSearch] = useState('');
   const [selectedDepartment, setSelectedDepartment] = useState('all');
 
@@ -156,7 +160,61 @@ export default function ServicesPage() {
 
   useEffect(() => {
     loadServices();
+
+    const refreshInterval = window.setInterval(() => {
+      loadServices();
+    }, 20000);
+
+    return () => window.clearInterval(refreshInterval);
   }, []);
+
+  useEffect(() => {
+    if (!Object.values(staffAvailability).some((item) => item?.status === 'checking')) return undefined;
+    const timer = window.setInterval(async () => {
+      const checking = Object.entries(staffAvailability).filter(([, item]) => item?.status === 'checking');
+      await Promise.all(checking.map(async ([serviceId]) => {
+        try {
+          const response = await api.get(`/api/services/${serviceId}/availability`);
+          const data = response.data?.data;
+          setStaffAvailability((current) => ({ ...current, [serviceId]: data }));
+        } catch { /* Keep the last known state and retry on the next poll. */ }
+      }));
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [staffAvailability]);
+
+  useEffect(() => {
+    if (!Object.values(staffAvailability).some((item) => item?.status === 'checking')) return undefined;
+    const timer = window.setInterval(() => setAvailabilityClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [staffAvailability]);
+
+  const checkStaffAvailability = async (serviceId) => {
+    try {
+      setAvailabilityLoading((current) => ({ ...current, [serviceId]: true }));
+      const response = await api.post(`/api/services/${serviceId}/availability/check`);
+      setStaffAvailability((current) => ({ ...current, [serviceId]: response.data?.data }));
+    } catch (err) {
+      setStaffAvailability((current) => ({ ...current, [serviceId]: { status: 'error', message: getApiErrorMessage(err, 'Unable to check staff availability.') } }));
+    } finally {
+      setAvailabilityLoading((current) => ({ ...current, [serviceId]: false }));
+    }
+  };
+
+  const availabilityMessage = (item) => {
+    if (!item) return '';
+    if (item.status === 'available') return 'Staff available.';
+    if (item.status === 'checking') {
+      const deadline = new Date(item.request?.responseDeadline || 0).getTime();
+      const seconds = Math.max(0, Math.ceil((deadline - availabilityClock) / 1000));
+      const remaining = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+      return `Checking availability... Please wait up to 10 minutes. ${remaining} remaining.`;
+    }
+    if (item.status === 'accepted') return 'Staff accepted. Admin confirmation pending.';
+    if (item.status === 'confirmed') return 'Assignment confirmed. Waiting for staff check-in.';
+    if (item.status === 'not_available') return 'No staff accepted within 10 minutes. Please try again later.';
+    return item.message || 'Attendance is not yet conclusive. Please check again later.';
+  };
 
   const handleTakeToken = (service) => {
     if (!service?.isActive) return;
@@ -1126,6 +1184,11 @@ export default function ServicesPage() {
                       <Bot size={15} />
                       View service & AI assistant
                     </button>
+
+                    <button type="button" onClick={() => checkStaffAvailability(service._id)} disabled={availabilityLoading[service._id] || staffAvailability[service._id]?.status === 'checking'} className="mb-2 flex w-full items-center justify-center rounded-xl bg-emerald-700 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-60">
+                      {availabilityLoading[service._id] ? 'Checking...' : 'Check Staff Availability'}
+                    </button>
+                    {staffAvailability[service._id] ? <p className="mb-3 text-xs leading-5 text-slate-600" role="status">{availabilityMessage(staffAvailability[service._id])}</p> : null}
 
                     <div className="grid grid-cols-2 gap-2">
 

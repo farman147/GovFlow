@@ -557,7 +557,7 @@ How can I help you with govflow services today?`,
                           Est. Wait
                         </p>
                         <p className="mt-1 text-sm font-bold text-emerald-700">
-                          ~{msg.liveQueue.estimatedWaitMinutes} min
+                          {msg.liveQueue.estimatedWaitMinutes == null ? 'Unavailable' : `~${msg.liveQueue.estimatedWaitMinutes} min`}
                         </p>
                       </div>
 

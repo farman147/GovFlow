@@ -1,9 +1,13 @@
+import mongoose from 'mongoose';
 import Token from '../models/Token.js';
 import GovernmentService from '../models/GovernmentService.js';
 import Counter from '../models/Counter.js';
+import TemporaryAssignment from '../models/TemporaryAssignment.js';
 import { ApiError, assert } from '../utils/apiError.js';
 import { isValidObjectId } from '../utils/isValidObjectId.js';
 import * as queue from '../services/queueService.js';
+import { getWorkDate } from '../utils/attendanceDate.js';
+import { queueDate } from '../utils/generateToken.js';
 
 const ok = (res, message, data, status = 200) =>
   res.status(status).json({
@@ -40,37 +44,35 @@ const load = async (id) =>
 
 const ensureCounterAccess = async (req, counterId, serviceId = null) => {
   let counter = null;
+  let temporaryCounterIds = [];
+  if (req.user.role === 'staff') {
+    const workDate = getWorkDate();
+    const assignmentFilter = { alternateStaff: req.user._id, status: 'active', startDate: mongoose.trusted({ $lte: workDate }), endDate: mongoose.trusted({ $gte: workDate }) };
+    if (serviceId) assignmentFilter.services = serviceId;
+    const assignments = await TemporaryAssignment.find(assignmentFilter).select('counters');
+    temporaryCounterIds = assignments.flatMap((assignment) => assignment.counters);
+  }
 
   if (counterId && isValidObjectId(counterId)) {
-    counter = await Counter.findById(counterId).populate('assignedStaff');
+    counter = await Counter.findOne({ _id: counterId, isActive: true }).populate('assignedStaff');
   }
 
   if (!counter) {
-    // Try to find counter assigned directly to staff
-    let foundCounters = await Counter.find({ assignedStaff: req.user._id, isActive: true }).populate('assignedStaff');
+    const assignedFilter = { isActive: true, assignedStaff: req.user._id };
+    if (serviceId) assignedFilter.services = serviceId;
+    const foundCounters = await Counter.find(assignedFilter).populate('assignedStaff');
+    counter = foundCounters[0] || null;
+  }
 
-    // If none found directly, try finding by department
-    if (!foundCounters.length && req.user.department) {
-      foundCounters = await Counter.find({ department: req.user.department, isActive: true }).populate('assignedStaff');
-      if (foundCounters.length) {
-        await Counter.updateMany(
-          { _id: { $in: foundCounters.map((c) => c._id) } },
-          { $addToSet: { assignedStaff: req.user._id } }
-        );
-      }
-    }
-
-    if (serviceId && foundCounters.length) {
-      const match = foundCounters.find((c) =>
-        (c.services || []).some((s) => String(s._id || s) === String(serviceId))
-      );
-      counter = match || foundCounters[0];
-    } else {
-      counter = foundCounters[0] || null;
+  if (!counter && req.user.role === 'staff') {
+    if (temporaryCounterIds.length) {
+      const temporaryFilter = { _id: mongoose.trusted({ $in: temporaryCounterIds }), isActive: true };
+      if (serviceId) temporaryFilter.services = serviceId;
+      counter = await Counter.findOne(temporaryFilter).populate('assignedStaff');
     }
   }
 
-  assert(counter, 'No available counter found for this staff member or department', 404);
+  assert(counter, 'No active counter is assigned to you for this service', 404);
 
   const staffIds = (counter.assignedStaff || []).map((staff) =>
     String(staff._id || staff)
@@ -80,14 +82,10 @@ const ensureCounterAccess = async (req, counterId, serviceId = null) => {
   const isAuthorized =
     req.user.role === 'admin' ||
     staffIds.includes(userId) ||
-    counter.department === req.user.department;
+    temporaryCounterIds.some((id) => String(id) === String(counter._id));
 
-  assert(isAuthorized, 'Counter is not assigned to you or your department', 403);
-
-  // Link staff if not already linked
-  if (!staffIds.includes(userId) && req.user.role === 'staff') {
-    await Counter.findByIdAndUpdate(counter._id, { $addToSet: { assignedStaff: req.user._id } });
-  }
+  assert(isAuthorized, 'Counter is not assigned to you', 403);
+  if (serviceId) assert(counter.services.some((id) => String(id) === String(serviceId)), 'Counter does not handle this service', 409);
 
   return counter;
 };
@@ -228,6 +226,7 @@ export const call = async (req, res, next) => {
   try {
     const token = await load(req.params.id);
     assert(token, 'Token not found', 404);
+    if (req.user.role === 'staff') assert(queueDate(token.date).getTime() === queueDate().getTime(), 'Staff can only call tokens from today’s queue', 409);
 
     const counter = await ensureCounterAccess(
       req,
@@ -288,25 +287,29 @@ const action = (fn, event, label) =>
         throw new ApiError('Token not found', 404);
       }
 
-      if (req.user.role === 'staff') {
+  if (req.user.role === 'staff') {
         if (token.counter) {
           const counter = await Counter.findById(token.counter._id || token.counter);
           const staffIds = (counter?.assignedStaff || []).map((id) =>
             String(id._id || id)
           );
-          const isAssigned =
-            staffIds.includes(String(req.user._id)) ||
-            counter?.department === req.user.department;
+          const temporaryAssignment = await TemporaryAssignment.exists({
+            alternateStaff: req.user._id,
+            status: 'active',
+            counters: counter?._id,
+            startDate: mongoose.trusted({ $lte: getWorkDate() }),
+            endDate: mongoose.trusted({ $gte: getWorkDate() }),
+          });
+          const isAssigned = staffIds.includes(String(req.user._id)) || Boolean(temporaryAssignment);
 
-          assert(isAssigned, 'Counter is not assigned to you or your department', 403);
+          assert(isAssigned, 'Counter is not assigned to you', 403);
         } else {
-          const serviceDept = token.service?.department;
-          const isDeptAuthorized =
-            !serviceDept ||
-            !req.user.department ||
-            serviceDept === req.user.department;
-
-          assert(isDeptAuthorized, 'Token does not belong to your department', 403);
+          const serviceId = token.service?._id || token.service;
+          const [regularAssignment, temporaryAssignment] = await Promise.all([
+            GovernmentService.exists({ _id: serviceId, assignedStaff: req.user._id, isActive: true }),
+            TemporaryAssignment.exists({ alternateStaff: req.user._id, status: 'active', services: serviceId, startDate: mongoose.trusted({ $lte: getWorkDate() }), endDate: mongoose.trusted({ $gte: getWorkDate() }) }),
+          ]);
+          assert(regularAssignment || temporaryAssignment, 'This service is not assigned to you', 403);
         }
       }
 
@@ -377,3 +380,4 @@ export const cancel = async (req, res, next) => {
     next(e);
   }
 };
+

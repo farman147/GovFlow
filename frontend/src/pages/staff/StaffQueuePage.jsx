@@ -133,7 +133,7 @@ export default function StaffQueuePage() {
         </div>
 
         {filteredTokens.length === 0 ? (
-          <EmptyState title="No tokens in the queue" message="No tokens are currently available for the assigned service counters." />
+          <EmptyState title="No tokens in today’s queue" message="A booking appears in Appointments first. It becomes a queue token when the citizen or staff checks it in on its scheduled day." />
         ) : (
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="overflow-x-auto">

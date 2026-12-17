@@ -1,50 +1,57 @@
 import Appointment from '../models/Appointment.js';
+import mongoose from 'mongoose';
+import Attendance from '../models/Attendance.js';
 import Counter from '../models/Counter.js';
 import GovernmentService from '../models/GovernmentService.js';
 import Token from '../models/Token.js';
+import TemporaryAssignment from '../models/TemporaryAssignment.js';
+import {
+  staffAttendance,
+  checkIn,
+  checkOut,
+  reportAbsence,
+  staffAssignmentRequests,
+  respondToAssignmentRequest,
+} from './attendanceController.js';
+import { getWorkDate } from '../utils/attendanceDate.js';
 import { queueDate } from '../utils/generateToken.js';
 
 const ok = (res, message, data, status = 200) =>
   res.status(status).json({ success: true, message, data });
 
 const getAssignedContext = async (user) => {
-  let counters = await Counter.find({ assignedStaff: user._id, isActive: true })
+  const workDate = getWorkDate();
+  const attendance = await Attendance.exists({ staff: user._id, workDate, checkOutAt: null });
+  const temporaryAssignments = attendance
+    ? await TemporaryAssignment.find({
+      alternateStaff: user._id,
+      status: 'active',
+      startDate: mongoose.trusted({ $lte: workDate }),
+      endDate: mongoose.trusted({ $gte: workDate }),
+    }).select('services counters')
+    : [];
+  const directlyAssignedServices = await GovernmentService.find({ assignedStaff: user._id, isActive: true }).select('_id');
+  const temporaryCounterIds = temporaryAssignments.flatMap(({ counters }) => counters);
+  const temporaryServiceIds = temporaryAssignments.flatMap(({ services }) => services);
+  let counters = await Counter.find({
+    isActive: true,
+    $or: [{ assignedStaff: user._id }, { _id: mongoose.trusted({ $in: temporaryCounterIds }) }],
+  })
     .populate('services', 'name code department averageServiceTime averageServiceDuration estimatedProcessingTime')
     .populate('assignedStaff', 'name email role department')
     .populate('currentToken', 'tokenNumber status service');
 
-  if (!counters.length && user?.department) {
-    const departmentCounters = await Counter.find({ department: user.department, isActive: true })
-      .populate('services', 'name code department averageServiceTime averageServiceDuration estimatedProcessingTime')
-      .populate('assignedStaff', 'name email role department')
-      .populate('currentToken', 'tokenNumber status service');
-
-    if (departmentCounters.length) {
-      await Counter.updateMany(
-        { _id: { $in: departmentCounters.map((counter) => counter._id) } },
-        { $addToSet: { assignedStaff: user._id } }
-      );
-
-      counters = await Counter.find({ _id: { $in: departmentCounters.map((counter) => counter._id) }, isActive: true })
-        .populate('services', 'name code department averageServiceTime averageServiceDuration estimatedProcessingTime')
-        .populate('assignedStaff', 'name email role department')
-        .populate('currentToken', 'tokenNumber status service');
-    }
-  }
-
   let serviceIds = [
-    ...new Set(
-      counters.flatMap((counter) =>
-        (counter.services || []).map((service) => String(service._id || service))
-      )
-    )
+    ...new Set([
+      ...directlyAssignedServices.map((service) => String(service._id)),
+      ...counters.flatMap((counter) =>
+        counter.assignedStaff?.some((staff) => String(staff._id || staff) === String(user._id))
+          ? (counter.services || []).map((service) => String(service._id || service))
+          : []
+      ),
+      ...temporaryServiceIds.map(String),
+    ]),
   ];
-
-  if (user?.department) {
-    const deptServices = await GovernmentService.find({ department: user.department, isActive: true });
-    deptServices.forEach((s) => serviceIds.push(String(s._id)));
-    serviceIds = [...new Set(serviceIds)];
-  }
 
   return { counters, serviceIds };
 };
@@ -68,14 +75,12 @@ export const dashboard = async (req, res, next) => {
     ]);
 
     const assignedTokens = allTokensForDate.filter((token) =>
-      serviceIds.some((serviceId) => String(serviceId) === String(token.service?._id || token.service)) ||
-      (req.user.department && token.service?.department === req.user.department)
+      serviceIds.some((serviceId) => String(serviceId) === String(token.service?._id || token.service))
     );
 
     const assignedAppointments = appointmentsBase.filter((appointment) => {
       const matchService = serviceIds.some((serviceId) => String(serviceId) === String(appointment.service?._id || appointment.service));
-      const matchDept = req.user.department && appointment.service?.department === req.user.department;
-      return matchService || matchDept;
+      return matchService;
     }).slice(0, 10);
 
     const summary = assignedTokens.reduce((acc, token) => {
@@ -148,8 +153,7 @@ export const queue = async (req, res, next) => {
       .sort({ issuedAt: 1 });
 
     const assignedTokens = tokens.filter((token) =>
-      serviceIds.some((serviceId) => String(serviceId) === String(token.service?._id || token.service)) ||
-      (req.user.department && token.service?.department === req.user.department)
+      serviceIds.some((serviceId) => String(serviceId) === String(token.service?._id || token.service))
     );
 
     ok(res, 'Staff queue retrieved', { tokens: assignedTokens });
@@ -170,11 +174,10 @@ export const appointments = async (req, res, next) => {
 
     const appointments = appointmentsBase.filter((appointment) => {
       const matchService = serviceIds.some((serviceId) => String(serviceId) === String(appointment.service?._id || appointment.service));
-      const matchDept = req.user.department && appointment.service?.department === req.user.department;
-      return matchService || matchDept;
+      return matchService;
     });
 
-    ok(res, 'Staff appointments retrieved', { appointments });
+    ok(res, 'Staff appointments retrieved', { appointments, workDate: getWorkDate() });
   } catch (error) {
     next(error);
   }
@@ -234,3 +237,5 @@ export const profile = async (req, res) => {
   });
 };
 
+export { staffAttendance as attendance, checkIn, checkOut, reportAbsence };
+export { staffAssignmentRequests as assignmentRequests, respondToAssignmentRequest };

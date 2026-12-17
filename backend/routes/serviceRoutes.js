@@ -1,6 +1,7 @@
 import { Router } from 'express';
 
 import * as c from '../controllers/serviceController.js';
+import * as replacement from '../controllers/replacementController.js';
 
 import { protect } from '../middleware/authMiddleware.js';
 import { authorize } from '../middleware/roleMiddleware.js';
@@ -14,6 +15,8 @@ const r = Router();
 
 // Get all government services
 r.get('/', c.list);
+r.get('/:serviceId/availability', protect, authorize('citizen'), replacement.status);
+r.post('/:serviceId/availability/check', protect, authorize('citizen'), replacement.check);
 
 
 // ==========================================

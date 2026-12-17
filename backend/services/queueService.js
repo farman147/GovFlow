@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Token from '../models/Token.js';
 import Counter from '../models/Counter.js';
 import GovernmentService from '../models/GovernmentService.js';
@@ -7,7 +8,7 @@ import { queueDate } from '../utils/generateToken.js';
 
 const order = { priority: 0, normal: 1 };
 
-export const getWaitingQueue = async (service, date = new Date()) => {
+export const getWaitingQueue = async (service, date) => {
   const serviceId = service?._id || service;
   const tokens = await Token.find({
     service: serviceId,
@@ -43,7 +44,7 @@ export const calculatePeopleAhead = async (token) => {
 };
 
 export const generateNextTokenNumber = async (service, citizen, values = {}) => {
-  const date = queueDate(values.date || new Date());
+  const date = queueDate(values.date);
   const serviceId = service._id || service;
 
   const activeCounters = await Counter.find({
@@ -81,50 +82,56 @@ export const generateNextTokenNumber = async (service, citizen, values = {}) => 
   }
 };
 
-export const getNextToken = async (serviceId, date = new Date()) =>
+export const getNextToken = async (serviceId, date) =>
   (await getWaitingQueue(serviceId, date))[0] || null;
 
 const transition = async (token, from, to, changes = {}) => {
-  assert(from.includes(token.status), `Cannot change a ${token.status} token to ${to}`, 409);
-  Object.assign(token, changes, { status: to });
-  return token.save();
+  const updated = await Token.findOneAndUpdate(
+    { _id: token._id, status: mongoose.trusted({ $in: from }) },
+    { $set: { ...changes, status: to } },
+    { new: true, runValidators: true },
+  );
+  assert(updated, 'This token has already changed status. Refresh the queue and try again.', 409);
+  return updated;
+};
+
+const claimCounter = async (counterId, tokenId) => {
+  const counter = await Counter.findOneAndUpdate(
+    { _id: counterId, isActive: true, status: 'available', currentToken: mongoose.trusted({ $in: [null] }) },
+    { $set: { status: 'busy', currentToken: tokenId } },
+    { new: true },
+  );
+  assert(counter, 'Counter is busy, offline, or inactive', 409);
+  return counter;
+};
+
+const releaseCounterClaim = async (counterId, tokenId) => {
+  await Counter.updateOne(
+    { _id: counterId, currentToken: tokenId },
+    { $set: { status: 'available' }, $unset: { currentToken: 1 } },
+  );
 };
 
 export const callNextToken = async (serviceId, counterId) => {
   const token = await getNextToken(serviceId);
   if (!token) throw new ApiError('No waiting tokens in this queue', 404);
-
-  const counter = await Counter.findById(counterId);
-  assert(counter, 'Counter not found', 404);
-  assert(counter.status !== 'offline', 'Counter is offline', 409);
-
-  const updated = await transition(token, ['waiting'], 'called', {
-    counter: counterId,
-    calledAt: new Date()
-  });
-
-  counter.currentToken = updated._id;
-  counter.status = 'busy';
-  await counter.save();
-
-  return updated;
+  await claimCounter(counterId, token._id);
+  try {
+    return await transition(token, ['waiting'], 'called', { counter: counterId, calledAt: new Date() });
+  } catch (error) {
+    await releaseCounterClaim(counterId, token._id);
+    throw error;
+  }
 };
 
 export const callToken = async (token, counterId) => {
-  const counter = await Counter.findById(counterId);
-  assert(counter, 'Counter not found', 404);
-  assert(counter.status !== 'offline', 'Counter is offline', 409);
-
-  const updated = await transition(token, ['waiting'], 'called', {
-    counter: counterId,
-    calledAt: new Date()
-  });
-
-  counter.currentToken = updated._id;
-  counter.status = 'busy';
-  await counter.save();
-
-  return updated;
+  await claimCounter(counterId, token._id);
+  try {
+    return await transition(token, ['waiting'], 'called', { counter: counterId, calledAt: new Date() });
+  } catch (error) {
+    await releaseCounterClaim(counterId, token._id);
+    throw error;
+  }
 };
 
 export const startToken = async (token) => {
@@ -133,10 +140,7 @@ export const startToken = async (token) => {
   });
 
   if (updated.counter) {
-    await Counter.findByIdAndUpdate(updated.counter, {
-      status: 'busy',
-      currentToken: updated._id
-    });
+    await Counter.updateOne({ _id: updated.counter, currentToken: updated._id }, { $set: { status: 'busy' } });
   }
 
   return updated;
@@ -150,13 +154,10 @@ export const completeToken = async (token) => {
     changes.serviceStartedAt = token.calledAt || new Date();
   }
 
-  const updated = await transition(token, ['called', 'in_service'], 'completed', changes);
+  const updated = await transition(token, ['in_service'], 'completed', changes);
 
   if (updated.counter) {
-    await Counter.findByIdAndUpdate(updated.counter, {
-      status: 'available',
-      $unset: { currentToken: 1 }
-    });
+    await releaseCounterClaim(updated.counter, updated._id);
   }
 
   if (updated.appointment) {
@@ -170,10 +171,7 @@ export const skipToken = async (token) => {
   const updated = await transition(token, ['waiting', 'called', 'in_service'], 'skipped');
 
   if (updated.counter) {
-    await Counter.findByIdAndUpdate(updated.counter, {
-      status: 'available',
-      $unset: { currentToken: 1 }
-    });
+    await releaseCounterClaim(updated.counter, updated._id);
   }
 
   return updated;

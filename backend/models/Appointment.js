@@ -9,6 +9,7 @@ const schema = new mongoose.Schema(
     phone: { type: String, trim: true },
     notes: { type: String, trim: true },
     appointmentDate: { type: Date, required: true, index: true },
+    appointmentDateKey: { type: String, match: /^\d{4}-\d{2}-\d{2}$/, index: true },
     appointmentTime: { type: String, required: true, match: /^([01]\d|2[0-3]):[0-5]\d$/ },
     status: {
       type: String,

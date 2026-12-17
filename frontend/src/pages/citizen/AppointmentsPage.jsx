@@ -347,10 +347,9 @@ export default function AppointmentsPage() {
         .toISOString()
         .slice(0, 10);
 
-    const date =
-      new Date(dateString)
-        .toISOString()
-        .slice(0, 10);
+    const date = typeof dateString === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateString)
+      ? dateString
+      : new Date(dateString).toISOString().slice(0, 10);
 
     return today === date;
   };
@@ -681,7 +680,7 @@ export default function AppointmentsPage() {
 
                   const appointmentIsToday =
                     isToday(
-                      appointment.appointmentDate
+                    appointment.appointmentDateKey || appointment.appointmentDate
                     );
 
                   const displayName =
@@ -986,9 +985,7 @@ export default function AppointmentsPage() {
                               </p>
 
                               <p className="mt-0.5 text-xs font-bold text-slate-700">
-                                {new Date(
-                                  appointment.appointmentDate
-                                ).toLocaleDateString()}
+                                {appointment.appointmentDateKey || new Date(appointment.appointmentDate).toISOString().slice(0, 10)}
                               </p>
 
                             </div>
